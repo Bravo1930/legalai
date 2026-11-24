@@ -1,9 +1,14 @@
 import io
+import time
 import pytest
+from unittest.mock import AsyncMock
 from app.services.ai.ollama_client import ollama_client
 from app.services.ai.agents.classifier_agent import DocumentClassifierAgent
 from app.services.ai.agents.risk_detector_agent import RiskDetectorAgent
 from app.services.ai.agents.verifier_agent import ResultVerifierAgent
+from app.services.ai.orchestrator import AIOrchestrator
+from app.models.audit_log import AuditLog
+from app.models.user import User
 
 
 @pytest.mark.asyncio
@@ -35,9 +40,8 @@ def test_api_list_ai_models(client, lawyer_headers):
     assert "capabilities" in models[0]
 
 
-def test_ai_analyze_document_endpoint(client, lawyer_headers):
-    """Prueba la ejecución de un agente de IA en vivo a través de la API."""
-    # 1. Cargar contrato de prueba
+def _upload_test_contract(client, lawyer_headers):
+    """Carga un contrato de prueba y devuelve su id."""
     contract_text = """
     CONTRATO DE PRESTACIÓN DE SERVICIOS LEGALES
     En Guadalajara, Jalisco, a los 10 de febrero de 2026, celebran:
@@ -56,32 +60,200 @@ def test_ai_analyze_document_endpoint(client, lawyer_headers):
         headers=lawyer_headers
     )
     assert upload_res.status_code == 200
-    doc_id = upload_res.json()["id"]
+    return upload_res.json()["id"]
 
-    # 2. Ejecutar agente CLASSIFIER vía API
+
+def test_ai_analyze_document_endpoint(client, lawyer_headers):
+    """Prueba la ejecución de un agente de IA en vivo a través de la API (flujo en segundo plano).
+
+    Requiere Ollama en vivo: el endpoint responde 202 de inmediato y el
+    análisis se sondea en el historial hasta que termina.
+    """
+    # 1. Cargar contrato de prueba
+    doc_id = _upload_test_contract(client, lawyer_headers)
+
+    # 2. Ejecutar agente CLASSIFIER vía API: debe responder 202 al instante
     analysis_res = client.post(
         f"/api/v1/ai/analyze/{doc_id}",
         json={"agent_type": "CLASSIFIER"},
         headers=lawyer_headers
     )
-    assert analysis_res.status_code == 200
+    assert analysis_res.status_code == 202
     data = analysis_res.json()
     assert data["agent_type"] == "CLASSIFIER"
     assert data["document_id"] == doc_id
-    assert "structured_output" in data
-    assert "model_used" in data
-    assert data["latency_ms"] >= 0
+    assert data["structured_output"]["status"] == "processing"
 
-    # 3. Comprobar distinción epistémica obligatoria en la salida
-    output = data["structured_output"]
+    # 3. Sondear el historial hasta que el análisis termine (en CPU tarda minutos)
+    deadline = time.time() + 600
+    completed = None
+    while time.time() < deadline:
+        history_res = client.get(f"/api/v1/ai/analyses/{doc_id}", headers=lawyer_headers)
+        assert history_res.status_code == 200
+        history = history_res.json()
+        current = next((a for a in history if a["id"] == data["id"]), None)
+        assert current is not None
+        status = current["structured_output"].get("status")
+        if status == "failed":
+            pytest.fail(f"El análisis en segundo plano falló: {current['structured_output'].get('error')}")
+        if status != "processing":
+            completed = current
+            break
+        time.sleep(10)
+    assert completed is not None, "El análisis no terminó en 10 minutos"
+
+    # 4. Comprobar distinción epistémica obligatoria en la salida
+    output = completed["structured_output"]
     assert "facts" in output or "document_type" in output
 
-    # 4. Consultar historial de análisis del documento
+
+def test_ai_analyze_returns_202_immediately(client, lawyer_headers, monkeypatch):
+    """El endpoint responde 202 al instante sin esperar a la inferencia.
+
+    El trabajo en segundo plano se sustituye por un no-op para probar que la
+    respuesta no depende de que el análisis termine.
+    """
+    async def _noop_background(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(
+        "app.api.v1.endpoints.ai._run_analysis_in_background",
+        _noop_background
+    )
+
+    doc_id = _upload_test_contract(client, lawyer_headers)
+
+    analysis_res = client.post(
+        f"/api/v1/ai/analyze/{doc_id}",
+        json={"agent_type": "CLASSIFIER"},
+        headers=lawyer_headers
+    )
+    assert analysis_res.status_code == 202
+    data = analysis_res.json()
+    assert data["agent_type"] == "CLASSIFIER"
+    assert data["document_id"] == doc_id
+    assert data["structured_output"]["status"] == "processing"
+    assert data["tokens_prompt"] == 0
+    assert data["latency_ms"] == 0
+
+    # El registro en "processing" ya es visible en el historial del documento.
     history_res = client.get(f"/api/v1/ai/analyses/{doc_id}", headers=lawyer_headers)
     assert history_res.status_code == 200
     history = history_res.json()
-    assert len(history) >= 1
-    assert any(a["id"] == data["id"] for a in history)
+    assert any(
+        a["id"] == data["id"] and a["structured_output"]["status"] == "processing"
+        for a in history
+    )
+
+
+@pytest.mark.asyncio
+async def test_background_job_persists_completed_analysis(client, lawyer_headers, db_session, monkeypatch):
+    """El trabajo en segundo plano persiste el resultado y el registro de auditoría."""
+    doc_id = _upload_test_contract(client, lawyer_headers)
+    lawyer = db_session.query(User).filter(User.email == "abogado@bufetemexico.demo").first()
+    assert lawyer is not None
+
+    fake_result = {
+        "model_used": "qwen2.5-coder:1.5b",
+        "prompt_template": "Plantilla de prueba",
+        "structured_output": {
+            "facts": ["El contrato es de prestación de servicios legales."],
+            "inferences": ["Aplica el Código de Comercio."],
+            "hypotheses": [],
+            "recommendations": ["Revisar la cláusula de honorarios."],
+        },
+        "tokens_prompt": 10,
+        "tokens_completion": 20,
+        "latency_ms": 123,
+    }
+    monkeypatch.setattr(
+        DocumentClassifierAgent, "run",
+        AsyncMock(return_value=fake_result)
+    )
+
+    analysis = AIOrchestrator.create_analysis_job(
+        db=db_session,
+        tenant_id=lawyer.tenant_id,
+        document_id=doc_id,
+        agent_type="CLASSIFIER",
+        model="qwen2.5-coder:1.5b",
+        user_id=lawyer.id
+    )
+    assert analysis.structured_output["status"] == "processing"
+
+    completed = await AIOrchestrator.execute_analysis_job(
+        db=db_session,
+        analysis_id=analysis.id,
+        tenant_id=lawyer.tenant_id,
+        document_id=doc_id,
+        agent_type="CLASSIFIER",
+        model="qwen2.5-coder:1.5b",
+        user_id=lawyer.id
+    )
+
+    assert completed is not None
+    assert "status" not in completed.structured_output
+    assert completed.structured_output["facts"] == fake_result["structured_output"]["facts"]
+    assert completed.model_used == "qwen2.5-coder:1.5b"
+    assert completed.tokens_prompt == 10
+    assert completed.tokens_completion == 20
+    assert completed.latency_ms == 123
+
+    # El registro de auditoría quedó guardado.
+    audit = db_session.query(AuditLog).filter(
+        AuditLog.action == "AI_DOCUMENT_ANALYSIS",
+        AuditLog.resource_id == str(doc_id)
+    ).order_by(AuditLog.created_at.desc()).first()
+    assert audit is not None
+
+    # El historial de la API ya muestra el análisis completado.
+    history_res = client.get(f"/api/v1/ai/analyses/{doc_id}", headers=lawyer_headers)
+    assert history_res.status_code == 200
+    record = next(a for a in history_res.json() if a["id"] == str(analysis.id))
+    assert "status" not in record["structured_output"]
+    assert record["structured_output"]["facts"] == fake_result["structured_output"]["facts"]
+
+
+@pytest.mark.asyncio
+async def test_background_job_records_failure(client, lawyer_headers, db_session, monkeypatch):
+    """Si la inferencia falla, el registro queda en estado 'failed' con el error."""
+    doc_id = _upload_test_contract(client, lawyer_headers)
+    lawyer = db_session.query(User).filter(User.email == "abogado@bufetemexico.demo").first()
+    assert lawyer is not None
+
+    monkeypatch.setattr(
+        DocumentClassifierAgent, "run",
+        AsyncMock(side_effect=Exception("boom de prueba"))
+    )
+
+    analysis = AIOrchestrator.create_analysis_job(
+        db=db_session,
+        tenant_id=lawyer.tenant_id,
+        document_id=doc_id,
+        agent_type="CLASSIFIER",
+        model="qwen2.5-coder:1.5b",
+        user_id=lawyer.id
+    )
+
+    failed = await AIOrchestrator.execute_analysis_job(
+        db=db_session,
+        analysis_id=analysis.id,
+        tenant_id=lawyer.tenant_id,
+        document_id=doc_id,
+        agent_type="CLASSIFIER",
+        model="qwen2.5-coder:1.5b",
+        user_id=lawyer.id
+    )
+
+    assert failed is not None
+    assert failed.structured_output["status"] == "failed"
+    assert "boom de prueba" in failed.structured_output["error"]
+
+    # El historial de la API muestra el fallo sin esperar al límite del sondeo.
+    history_res = client.get(f"/api/v1/ai/analyses/{doc_id}", headers=lawyer_headers)
+    assert history_res.status_code == 200
+    record = next(a for a in history_res.json() if a["id"] == str(analysis.id))
+    assert record["structured_output"]["status"] == "failed"
 
 
 def test_superadmin_blocked_from_ai_analysis(client, auth_headers):

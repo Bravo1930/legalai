@@ -220,6 +220,8 @@ export default function DashboardPage() {
   const [analyzing, setAnalyzing] = useState(false);
   const [analysisResult, setAnalysisResult] = useState<AIAnalysisRecord | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
+  // Sondeo del análisis en segundo plano (cada 15 s, máx. 40 min).
+  const analysisPollRef = useRef<number | null>(null);
 
   // Tareas asíncronas
   const [tasks, setTasks] = useState<AsyncTask[]>([]);
@@ -357,24 +359,74 @@ export default function DashboardPage() {
     }
   };
 
+  const stopAnalysisPolling = () => {
+    if (analysisPollRef.current !== null) {
+      window.clearInterval(analysisPollRef.current);
+      analysisPollRef.current = null;
+    }
+  };
+
+  // Al salir del tablero, detener el sondeo de un análisis en curso.
+  useEffect(() => {
+    return () => stopAnalysisPolling();
+  }, []);
+
   const handleRunAIAnalysis = async () => {
     if (!selectedDocForAI) return;
+    // Si había otro análisis en curso, detener su sondeo antes de lanzar uno nuevo.
+    stopAnalysisPolling();
     setAnalyzing(true);
     setAiError(null);
     setAnalysisResult(null);
 
     try {
-      const result = await api.analyzeDocument(
+      // El endpoint responde 202 de inmediato: el análisis corre en segundo
+      // plano en el servidor. El registro devuelto queda en "processing".
+      const started = await api.analyzeDocument(
         selectedDocForAI,
         selectedAgent,
         selectedModel || undefined,
         customPrompt || undefined
       );
-      setAnalysisResult(result);
+      const analysisId = started.id;
+      const startedAt = Date.now();
+      const POLL_INTERVAL_MS = 15 * 1000;
+      const MAX_WAIT_MS = 40 * 60 * 1000;
+
+      analysisPollRef.current = window.setInterval(async () => {
+        if (Date.now() - startedAt > MAX_WAIT_MS) {
+          stopAnalysisPolling();
+          setAnalyzing(false);
+          setAiError(
+            "El análisis lleva más de 40 minutos en curso. Es posible que el servidor se haya reiniciado; inténtalo de nuevo o revisa el historial de análisis del documento."
+          );
+          return;
+        }
+        try {
+          const history = await api.listDocumentAnalyses(selectedDocForAI);
+          const record = history.find((a) => a.id === analysisId);
+          if (!record) return;
+          const status = record.structured_output?.status;
+          if (status === "processing") return;
+          stopAnalysisPolling();
+          setAnalyzing(false);
+          if (status === "failed") {
+            setAiError(
+              record.structured_output?.error ||
+                "El análisis de IA falló en el servidor. Inténtalo de nuevo."
+            );
+            return;
+          }
+          setAnalysisResult(record);
+        } catch (err: any) {
+          // Error transitorio al consultar el estado: seguir intentando
+          // hasta el límite de 40 minutos.
+          console.error("Error al consultar estado del análisis:", err);
+        }
+      }, POLL_INTERVAL_MS);
     } catch (err: any) {
-      setAiError(err?.message || "Error durante la inferencia en Ollama");
-    } finally {
       setAnalyzing(false);
+      setAiError(err?.message || "Error al iniciar el análisis de IA");
     }
   };
 
@@ -1193,9 +1245,14 @@ export default function DashboardPage() {
                     className="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold shadow-md transition-all flex items-center space-x-2 disabled:opacity-50"
                   >
                     <Sparkles className={`h-4 w-4 ${analyzing ? "animate-spin" : ""}`} />
-                    <span>{analyzing ? "Inferencia en progreso (Ollama GPU)..." : "Ejecutar Análisis Jurídico"}</span>
+                    <span>{analyzing ? "Análisis en curso..." : "Ejecutar Análisis Jurídico"}</span>
                   </button>
                 </div>
+                {analyzing && (
+                  <p className="mt-2 text-[11px] text-slate-500 text-right">
+                    El análisis corre en segundo plano y puede tardar varios minutos en CPU. Puedes seguir trabajando; el resultado aparecerá aquí cuando termine.
+                  </p>
+                )}
               </div>
 
               {analysisResult && (

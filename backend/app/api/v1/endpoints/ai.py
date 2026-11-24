@@ -2,9 +2,9 @@ import time
 from typing import List, Optional
 from uuid import UUID
 from pydantic import BaseModel
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, BackgroundTasks, Depends
 from sqlalchemy.orm import Session
-from app.db.session import get_db
+from app.db.session import get_db, SessionLocal
 from app.core.logging import logger
 from app.models.user import User
 from app.models.ai import AIAnalysis
@@ -136,21 +136,63 @@ async def list_ai_models(current_user: User = Depends(get_current_user)):
     return models_info
 
 
-@router.post("/analyze/{document_id}", response_model=AIAnalysisResponse, summary="Ejecutar análisis de IA con agente especializado")
+async def _run_analysis_in_background(
+    analysis_id: UUID,
+    tenant_id: UUID,
+    document_id: UUID,
+    agent_type: str,
+    model: Optional[str],
+    user_prompt: Optional[str],
+    user_id: Optional[UUID]
+) -> None:
+    """
+    Ejecuta el análisis de IA fuera del ciclo de la petición HTTP.
+
+    NOTA: corre dentro del proceso web de uvicorn; NO hay un servicio worker
+    aparte en Railway. Si el servicio web se reinicia, un análisis en curso
+    se pierde y se puede re-ejecutar desde el tablero. Usa una sesión de base
+    de datos propia porque la de la petición ya se cerró cuando corre el trabajo.
+    """
+    db = SessionLocal()
+    try:
+        await AIOrchestrator.execute_analysis_job(
+            db=db,
+            analysis_id=analysis_id,
+            tenant_id=tenant_id,
+            document_id=document_id,
+            agent_type=agent_type,
+            model=model,
+            user_prompt=user_prompt,
+            user_id=user_id
+        )
+    except Exception:
+        logger.exception(f"Error inesperado en el trabajo de análisis {analysis_id}")
+    finally:
+        db.close()
+
+
+@router.post("/analyze/{document_id}", response_model=AIAnalysisResponse, status_code=202, summary="Ejecutar análisis de IA con agente especializado (en segundo plano)")
 async def analyze_document(
     document_id: UUID,
     request: AIAnalysisRequest,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
     """
-    Ejecuta un agente de IA (Clasificador, Extractor, Analista, Riesgos, Redactor, Verificador)
+    Inicia un agente de IA (Clasificador, Extractor, Analista, Riesgos, Redactor, Verificador)
     utilizando Ollama local con aislamiento estricto y cero filtración externa.
+
+    Responde de inmediato con 202 y el registro en estado "processing": en CPU
+    la inferencia de Ollama tarda varios minutos y no cabe en una petición HTTP
+    (el análisis síncrono se cortaba por timeout). El resultado se consulta en
+    el historial del documento (GET /analyses/{document_id}) hasta que el
+    registro pase a completado o a "failed".
     """
     if current_user.role == "SUPER_ADMIN":
         raise ForbiddenException("El administrador de plataforma no tiene acceso al análisis de documentos de despachos.")
 
-    return await AIOrchestrator.analyze_document(
+    analysis = AIOrchestrator.create_analysis_job(
         db=db,
         tenant_id=current_user.tenant_id,
         document_id=document_id,
@@ -159,6 +201,19 @@ async def analyze_document(
         user_prompt=request.user_prompt,
         user_id=current_user.id
     )
+
+    background_tasks.add_task(
+        _run_analysis_in_background,
+        analysis_id=analysis.id,
+        tenant_id=current_user.tenant_id,
+        document_id=document_id,
+        agent_type=request.agent_type,
+        model=request.model,
+        user_prompt=request.user_prompt,
+        user_id=current_user.id
+    )
+
+    return analysis
 
 
 @router.get("/analyses/{document_id}", response_model=List[AIAnalysisResponse], summary="Historial de análisis de un documento")
