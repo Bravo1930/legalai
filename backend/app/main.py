@@ -218,13 +218,17 @@ async def lifespan(app: FastAPI):
         pass
 
 
+_is_production = settings.ENVIRONMENT.lower() == "production"
+
 app = FastAPI(
     title=settings.PROJECT_NAME,
     version=settings.VERSION,
     description="Plataforma Empresarial de Inteligencia Artificial para Revisión y Gestión Documental Jurídica (México)",
-    openapi_url=f"{settings.API_V1_PREFIX}/openapi.json",
-    docs_url=f"{settings.API_V1_PREFIX}/docs",
-    redoc_url=f"{settings.API_V1_PREFIX}/redoc",
+    # La documentación interactiva expone el esquema completo de la API
+    # (50 endpoints con sus modelos). En producción queda desactivada.
+    openapi_url=None if _is_production else f"{settings.API_V1_PREFIX}/openapi.json",
+    docs_url=None if _is_production else f"{settings.API_V1_PREFIX}/docs",
+    redoc_url=None if _is_production else f"{settings.API_V1_PREFIX}/redoc",
     lifespan=lifespan
 )
 
@@ -251,6 +255,23 @@ async def request_context_middleware(request: Request, call_next):
     return response
 
 
+# Middleware de cabeceras de seguridad
+@app.middleware("http")
+async def security_headers_middleware(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    if _is_production:
+        # En producción la API solo sirve JSON (la documentación está
+        # desactivada), así que una CSP estricta no rompe nada.
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+        )
+    return response
+
+
 # Configuración de CORS (Outermost Middleware en FastAPI/Starlette)
 app.add_middleware(
     CORSMiddleware,
@@ -273,6 +294,6 @@ def root():
         "project": settings.PROJECT_NAME,
         "version": settings.VERSION,
         "environment": settings.ENVIRONMENT,
-        "docs_url": f"{settings.API_V1_PREFIX}/docs",
+        "docs_url": None if _is_production else f"{settings.API_V1_PREFIX}/docs",
         "health_check": f"{settings.API_V1_PREFIX}/health"
     }

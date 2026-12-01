@@ -1,5 +1,7 @@
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.orm import Session
+from app.core.errors import UnauthorizedException
+from app.core.rate_limit import check_login_allowed, record_failed_login
 from app.db.session import get_db
 from app.schemas.auth import LoginRequest, TokenResponse, UserProfileSummary
 from app.models.user import User
@@ -14,7 +16,14 @@ def login(login_data: LoginRequest, request: Request, db: Session = Depends(get_
     client_ip = request.client.host if request.client else "127.0.0.1"
     if client_ip in ("testclient", "localhost", None):
         client_ip = "127.0.0.1"
-    return AuthService.authenticate_user(db=db, login_data=login_data, client_ip=client_ip)
+    limited = check_login_allowed(request, login_data.email)
+    if limited is not None:
+        return limited
+    try:
+        return AuthService.authenticate_user(db=db, login_data=login_data, client_ip=client_ip)
+    except UnauthorizedException:
+        record_failed_login(request, login_data.email)
+        raise
 
 
 @router.get("/me", response_model=UserProfileSummary, summary="Obtener perfil del usuario autenticado")

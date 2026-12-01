@@ -24,7 +24,10 @@ class Settings(BaseSettings):
     PORT: int = 8000
 
     # Seguridad & Criptografía
-    SECRET_KEY: str = "legal_ai_default_secret_key_change_in_production_32chars"
+    # SECRET_KEY NO tiene valor por defecto: en producción es obligatorio
+    # definirlo como variable de entorno. Un default público permitiría
+    # forjar tokens JWT para cualquier usuario.
+    SECRET_KEY: str = ""
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 480  # 8 horas
     ALGORITHM: str = "HS256"
 
@@ -94,6 +97,31 @@ class Settings(BaseSettings):
             "http://localhost:8000",
             "http://127.0.0.1:8000"
         ]
+
+    @model_validator(mode="after")
+    def require_real_secret_in_production(self):
+        """En producción no se permite arrancar sin un SECRET_KEY real.
+
+        El valor por defecto anterior era público (estaba en el
+        repositorio): cualquiera podía forjar tokens JWT válidos con él.
+        Si falta o sigue siendo ese valor, el arranque falla en voz alta
+        en vez de arrancar inseguro. En desarrollo solo avisa.
+        """
+        weak = {"", "legal_ai_default_secret_key_change_in_production_32chars"}
+        if self.SECRET_KEY in weak:
+            if (self.ENVIRONMENT or "").lower() == "production":
+                raise ValueError(
+                    "SECRET_KEY no configurado: define un secreto JWT real "
+                    "en producción (variable de entorno SECRET_KEY)."
+                )
+            import warnings
+
+            warnings.warn(
+                "SECRET_KEY usa el valor por defecto: no usar en producción.",
+                UserWarning,
+                stacklevel=2,
+            )
+        return self
 
     @model_validator(mode="after")
     def apply_redis_url(self):
