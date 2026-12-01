@@ -31,9 +31,15 @@ _failed_by_ip: dict = defaultdict(list)
 
 
 def _real_ip(request: Request) -> str:
+    # Railway añade la IP real del cliente AL FINAL de X-Forwarded-For.
+    # Si el cliente manda un XFF falsificado, queda a la izquierda y la IP
+    # real sigue siendo la última: tomar la última evita que un atacante
+    # rote el encabezado para evadir el límite.
     forwarded = request.headers.get("x-forwarded-for")
     if forwarded:
-        return forwarded.split(",")[0].strip()
+        parts = [p.strip() for p in forwarded.split(",") if p.strip()]
+        if parts:
+            return parts[-1]
     if request.client and request.client.host:
         return request.client.host
     return "unknown"
