@@ -2,7 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { api } from "@/lib/api";
-import { Client } from "@/types";
+import { Client, Case } from "@/types";
 import { 
   Building, 
   User, 
@@ -15,7 +15,9 @@ import {
   CheckCircle2, 
   RefreshCw,
   X,
-  CreditCard
+  CreditCard,
+  Eye,
+  Briefcase
 } from "lucide-react";
 
 export default function ClientsView({ userRole }: { userRole?: string }) {
@@ -29,6 +31,11 @@ export default function ClientsView({ userRole }: { userRole?: string }) {
   const [creating, setCreating] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
+
+  // Modal Detalle de Cliente
+  const [selectedClient, setSelectedClient] = useState<Client | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [clientCases, setClientCases] = useState<Case[]>([]);
 
   const [formData, setFormData] = useState({
     name: "",
@@ -95,6 +102,24 @@ export default function ClientsView({ userRole }: { userRole?: string }) {
     return matchesSearch && matchesType;
   });
 
+  const openClientDetail = async (client: Client) => {
+    setSelectedClient(client);
+    setClientCases([]);
+    setLoadingDetail(true);
+    try {
+      const [fresh, allCases] = await Promise.all([
+        api.getClient(client.id).catch(() => client),
+        api.listCases().catch(() => [] as Case[])
+      ]);
+      setSelectedClient(fresh);
+      setClientCases(allCases.filter((cs) => cs.client_id === client.id));
+    } catch (err) {
+      console.error("Error al cargar detalle del cliente:", err);
+    } finally {
+      setLoadingDetail(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -154,7 +179,12 @@ export default function ClientsView({ userRole }: { userRole?: string }) {
       </div>
 
       {/* Clients Cards Grid */}
-      {filteredClients.length === 0 ? (
+      {loading && filteredClients.length === 0 ? (
+        <div className="bg-white rounded-xl border border-slate-200 p-12 text-center text-slate-400 shadow-sm">
+          <RefreshCw className="h-10 w-10 mx-auto mb-2 opacity-30 animate-spin" />
+          <p className="text-sm font-semibold text-slate-700">Cargando clientes...</p>
+        </div>
+      ) : filteredClients.length === 0 ? (
         <div className="bg-white rounded-xl border border-slate-200 p-12 text-center text-slate-400 shadow-sm">
           <Building className="h-10 w-10 mx-auto mb-2 opacity-30" />
           <p className="text-sm font-semibold text-slate-700">No se encontraron clientes registrados.</p>
@@ -165,7 +195,8 @@ export default function ClientsView({ userRole }: { userRole?: string }) {
           {filteredClients.map((client) => (
             <div
               key={client.id}
-              className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs hover:border-slate-300 hover:shadow-sm transition-all flex flex-col justify-between"
+              onClick={() => openClientDetail(client)}
+              className="bg-white rounded-xl border border-slate-200 p-5 shadow-xs hover:border-slate-300 hover:shadow-sm transition-all flex flex-col justify-between cursor-pointer"
             >
               <div>
                 <div className="flex items-center justify-between mb-2">
@@ -228,7 +259,10 @@ export default function ClientsView({ userRole }: { userRole?: string }) {
                   <span className="h-1.5 w-1.5 rounded-full bg-emerald-600"></span>
                   <span>Activo en despacho</span>
                 </span>
-                <span className="text-slate-400 font-mono text-[10px]">ID: {client.id.slice(0, 8)}</span>
+                <span className="px-2 py-1 text-slate-900 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded font-semibold text-[11px] inline-flex items-center space-x-1">
+                  <Eye className="h-3.5 w-3.5 text-amber-700" />
+                  <span>Ver detalle</span>
+                </span>
               </div>
             </div>
           ))}
@@ -368,6 +402,104 @@ export default function ClientsView({ userRole }: { userRole?: string }) {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Detalle de Cliente */}
+      {selectedClient && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="p-5 border-b border-slate-200 flex items-center justify-between bg-slate-900 text-white">
+              <div className="flex items-center space-x-2">
+                <Building className="h-5 w-5 text-amber-400" />
+                <h3 className="text-sm font-bold">Detalle del Cliente</h3>
+              </div>
+              <button
+                onClick={() => setSelectedClient(null)}
+                className="p-1 rounded text-slate-400 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4 text-xs">
+              {loadingDetail ? (
+                <div className="text-center py-8 text-slate-400">
+                  <RefreshCw className="h-6 w-6 mx-auto mb-2 animate-spin" />
+                  <p>Cargando detalle del cliente...</p>
+                </div>
+              ) : (
+                <>
+                  <div>
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                      selectedClient.client_type === "PERSONA_MORAL"
+                        ? "bg-slate-900 text-amber-400"
+                        : "bg-emerald-50 text-emerald-800 border border-emerald-200"
+                    }`}>
+                      {selectedClient.client_type === "PERSONA_MORAL" ? "Persona Moral" : "Persona Física"}
+                    </span>
+                    <h3 className="text-sm font-bold text-slate-900 mt-2">{selectedClient.name}</h3>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                      <span className="block text-[10px] font-bold text-slate-500 uppercase">RFC</span>
+                      <span className="font-semibold text-slate-900 font-mono">{selectedClient.rfc || "No registrado"}</span>
+                    </div>
+                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                      <span className="block text-[10px] font-bold text-slate-500 uppercase">CURP</span>
+                      <span className="font-semibold text-slate-900 font-mono">{selectedClient.curp || "No registrado"}</span>
+                    </div>
+                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                      <span className="block text-[10px] font-bold text-slate-500 uppercase">Correo</span>
+                      <span className="font-semibold text-slate-900 break-all">{selectedClient.contact_email || "No registrado"}</span>
+                    </div>
+                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                      <span className="block text-[10px] font-bold text-slate-500 uppercase">Teléfono</span>
+                      <span className="font-semibold text-slate-900">{selectedClient.contact_phone || "No registrado"}</span>
+                    </div>
+                  </div>
+
+                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                    <span className="block text-[10px] font-bold text-slate-500 uppercase">Domicilio</span>
+                    <span className="font-semibold text-slate-900">{selectedClient.address || "No registrado"}</span>
+                  </div>
+
+                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                    <span className="block text-[10px] font-bold text-slate-500 uppercase">Fecha de registro</span>
+                    <span className="font-semibold text-slate-900 font-mono">{new Date(selectedClient.created_at).toLocaleDateString("es-MX")}</span>
+                  </div>
+
+                  <div>
+                    <span className="block text-[10px] font-bold text-slate-500 uppercase mb-2">Expedientes del cliente</span>
+                    {clientCases.length === 0 ? (
+                      <p className="text-slate-400">Sin expedientes vinculados a este cliente.</p>
+                    ) : (
+                      <ul className="space-y-1.5">
+                        {clientCases.map((cs) => (
+                          <li key={cs.id} className="flex items-center space-x-2 p-2 rounded-lg bg-slate-50 border border-slate-200">
+                            <Briefcase className="h-3.5 w-3.5 text-slate-400 flex-shrink-0" />
+                            <span className="font-mono font-semibold text-slate-800">{cs.case_number}</span>
+                            <span className="font-semibold text-slate-700 truncate">{cs.title}</span>
+                            <span className="text-[10px] text-slate-400 flex-shrink-0">{cs.status || "ACTIVO"}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </>
+              )}
+
+              <div className="pt-2 flex justify-end">
+                <button
+                  onClick={() => setSelectedClient(null)}
+                  className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold transition-all shadow-sm"
+                >
+                  Cerrar
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

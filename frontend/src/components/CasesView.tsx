@@ -14,6 +14,8 @@ import {
   CheckCircle2, 
   RefreshCw,
   Scale,
+  Eye,
+  FileText,
   X
 } from "lucide-react";
 
@@ -41,6 +43,11 @@ export default function CasesView({ userRole }: { userRole?: string }) {
   const [creating, setCreating] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [formSuccess, setFormSuccess] = useState<string | null>(null);
+
+  // Modal Detalle de Expediente
+  const [selectedCase, setSelectedCase] = useState<Case | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [caseDocuments, setCaseDocuments] = useState<any[]>([]);
 
   const [formData, setFormData] = useState({
     client_id: "",
@@ -115,6 +122,24 @@ export default function CasesView({ userRole }: { userRole?: string }) {
     return client ? client.name : "Cliente no asignado";
   };
 
+  const openCaseDetail = async (c: Case) => {
+    setSelectedCase(c);
+    setCaseDocuments([]);
+    setLoadingDetail(true);
+    try {
+      const [fresh, docs] = await Promise.all([
+        api.getCase(c.id).catch(() => c),
+        api.searchDocuments(undefined, undefined, c.id).catch(() => ({ items: [], total: 0 }))
+      ]);
+      setSelectedCase(fresh);
+      setCaseDocuments(docs.items || []);
+    } catch (err) {
+      console.error("Error al cargar detalle del expediente:", err);
+    } finally {
+      setLoadingDetail(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Header and Controls */}
@@ -176,7 +201,12 @@ export default function CasesView({ userRole }: { userRole?: string }) {
 
       {/* Cases Table */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        {filteredCases.length === 0 ? (
+        {loading && filteredCases.length === 0 ? (
+          <div className="text-center py-12 text-slate-400">
+            <RefreshCw className="h-10 w-10 mx-auto mb-2 opacity-30 animate-spin" />
+            <p className="text-sm font-semibold text-slate-700">Cargando expedientes...</p>
+          </div>
+        ) : filteredCases.length === 0 ? (
           <div className="text-center py-12 text-slate-400">
             <FolderLock className="h-10 w-10 mx-auto mb-2 opacity-30" />
             <p className="text-sm font-semibold text-slate-700">No se encontraron expedientes registrados.</p>
@@ -193,11 +223,12 @@ export default function CasesView({ userRole }: { userRole?: string }) {
                   <th className="py-3 px-4">Juzgado / Autoridad</th>
                   <th className="py-3 px-4">Estado</th>
                   <th className="py-3 px-4">Fecha Apertura</th>
+                  <th className="py-3 px-4 text-right">Acciones</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {filteredCases.map((c) => (
-                  <tr key={c.id} className="hover:bg-slate-50 transition-colors">
+                  <tr key={c.id} onClick={() => openCaseDetail(c)} className="hover:bg-slate-50 transition-colors cursor-pointer">
                     <td className="py-3 px-4">
                       <span className="font-mono font-bold text-slate-900 block">{c.case_number}</span>
                       <span className="text-slate-600 font-medium block mt-0.5">{c.title}</span>
@@ -231,6 +262,15 @@ export default function CasesView({ userRole }: { userRole?: string }) {
                     </td>
                     <td className="py-3 px-4 text-slate-500 font-mono">
                       {new Date(c.created_at).toLocaleDateString("es-MX")}
+                    </td>
+                    <td className="py-3 px-4 text-right">
+                      <button
+                        onClick={(e) => { e.stopPropagation(); openCaseDetail(c); }}
+                        className="px-2 py-1 text-slate-900 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded font-semibold text-[11px] inline-flex items-center space-x-1"
+                      >
+                        <Eye className="h-3.5 w-3.5 text-amber-700" />
+                        <span>Ver</span>
+                      </button>
                     </td>
                   </tr>
                 ))}
@@ -384,6 +424,101 @@ export default function CasesView({ userRole }: { userRole?: string }) {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Detalle de Expediente */}
+      {selectedCase && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="p-5 border-b border-slate-200 flex items-center justify-between bg-slate-900 text-white">
+              <div className="flex items-center space-x-2">
+                <Briefcase className="h-5 w-5 text-amber-400" />
+                <h3 className="text-sm font-bold">Detalle del Expediente</h3>
+              </div>
+              <button
+                onClick={() => setSelectedCase(null)}
+                className="p-1 rounded text-slate-400 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4 text-xs">
+              {loadingDetail ? (
+                <div className="text-center py-8 text-slate-400">
+                  <RefreshCw className="h-6 w-6 mx-auto mb-2 animate-spin" />
+                  <p>Cargando detalle del expediente...</p>
+                </div>
+              ) : (
+                <>
+                  <div>
+                    <span className="font-mono font-bold text-slate-900 text-sm block">{selectedCase.case_number}</span>
+                    <span className="text-slate-700 font-semibold block mt-0.5">{selectedCase.title}</span>
+                  </div>
+
+                  {selectedCase.description && (
+                    <p className="text-slate-600 leading-relaxed">{selectedCase.description}</p>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                      <span className="block text-[10px] font-bold text-slate-500 uppercase">Materia</span>
+                      <span className="font-semibold text-slate-900">{selectedCase.matter}</span>
+                    </div>
+                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                      <span className="block text-[10px] font-bold text-slate-500 uppercase">Estado</span>
+                      <span className="font-semibold text-slate-900">{selectedCase.status || "ACTIVO"}</span>
+                    </div>
+                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                      <span className="block text-[10px] font-bold text-slate-500 uppercase">Jurisdicción</span>
+                      <span className="font-semibold text-slate-900">{selectedCase.jurisdiction}</span>
+                    </div>
+                    <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                      <span className="block text-[10px] font-bold text-slate-500 uppercase">Fecha de apertura</span>
+                      <span className="font-semibold text-slate-900 font-mono">{new Date(selectedCase.created_at).toLocaleDateString("es-MX")}</span>
+                    </div>
+                  </div>
+
+                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                    <span className="block text-[10px] font-bold text-slate-500 uppercase">Juzgado / Autoridad</span>
+                    <span className="font-semibold text-slate-900">{selectedCase.court_authority || "No especificado"}</span>
+                  </div>
+
+                  <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
+                    <span className="block text-[10px] font-bold text-slate-500 uppercase">Cliente vinculado</span>
+                    <span className="font-semibold text-slate-900">{getClientName(selectedCase.client_id)}</span>
+                  </div>
+
+                  <div>
+                    <span className="block text-[10px] font-bold text-slate-500 uppercase mb-2">Documentos del expediente</span>
+                    {caseDocuments.length === 0 ? (
+                      <p className="text-slate-400">Sin documentos vinculados a este expediente.</p>
+                    ) : (
+                      <ul className="space-y-1.5">
+                        {caseDocuments.map((d: any) => (
+                          <li key={d.id} className="flex items-center space-x-2 p-2 rounded-lg bg-slate-50 border border-slate-200">
+                            <FileText className="h-3.5 w-3.5 text-slate-400 flex-shrink-0" />
+                            <span className="font-semibold text-slate-800 truncate">{d.title}</span>
+                            <span className="text-[10px] text-slate-400 font-mono flex-shrink-0">{d.doc_type}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                </>
+              )}
+
+              <div className="pt-2 flex justify-end">
+                <button
+                  onClick={() => setSelectedCase(null)}
+                  className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold transition-all shadow-sm"
+                >
+                  Cerrar
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

@@ -111,7 +111,8 @@ def test_ai_analyze_returns_202_immediately(client, lawyer_headers, monkeypatch)
     """El endpoint responde 202 al instante sin esperar a la inferencia.
 
     El trabajo en segundo plano se sustituye por un no-op para probar que la
-    respuesta no depende de que el análisis termine.
+    respuesta no depende de que el análisis termine. La guarda de
+    disponibilidad de Ollama se satisface con un modelo ficticio.
     """
     async def _noop_background(*args, **kwargs):
         return None
@@ -119,6 +120,10 @@ def test_ai_analyze_returns_202_immediately(client, lawyer_headers, monkeypatch)
     monkeypatch.setattr(
         "app.api.v1.endpoints.ai._run_analysis_in_background",
         _noop_background
+    )
+    monkeypatch.setattr(
+        "app.api.v1.endpoints.ai.ollama_client.list_models",
+        AsyncMock(return_value=[{"name": "qwen3.5:4b", "size": 1000}])
     )
 
     doc_id = _upload_test_contract(client, lawyer_headers)
@@ -144,6 +149,35 @@ def test_ai_analyze_returns_202_immediately(client, lawyer_headers, monkeypatch)
         a["id"] == data["id"] and a["structured_output"]["status"] == "processing"
         for a in history
     )
+
+
+def test_ai_analyze_returns_503_when_no_ollama_models(client, lawyer_headers, monkeypatch):
+    """Sin modelos de Ollama el endpoint rechaza con 503 en vez de un 202 condenado a fallar.
+
+    La guarda de disponibilidad (defecto 8) evita aceptar un trabajo que
+    terminaría en "failed" minutos después.
+    """
+    monkeypatch.setattr(
+        "app.api.v1.endpoints.ai.ollama_client.list_models",
+        AsyncMock(return_value=[])
+    )
+
+    doc_id = _upload_test_contract(client, lawyer_headers)
+
+    analysis_res = client.post(
+        f"/api/v1/ai/analyze/{doc_id}",
+        json={"agent_type": "CLASSIFIER"},
+        headers=lawyer_headers
+    )
+    assert analysis_res.status_code == 503
+    body = analysis_res.json()
+    assert body["error"]["code"] == "OLLAMA_UNAVAILABLE"
+    assert "Ollama no disponible" in body["error"]["message"]
+
+    # No se creó ningún análisis en el historial del documento.
+    history_res = client.get(f"/api/v1/ai/analyses/{doc_id}", headers=lawyer_headers)
+    assert history_res.status_code == 200
+    assert history_res.json() == []
 
 
 @pytest.mark.asyncio

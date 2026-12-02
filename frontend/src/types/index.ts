@@ -238,6 +238,9 @@ export interface RuleEvaluation {
   not_applicable_count: number;
   compliance_score: number;
   created_at: string;
+  // Longitud (caracteres) del texto realmente evaluado; solo la trae la
+  // evaluación recién creada.
+  evaluated_text_length?: number;
   details: RuleEvaluationDetail[];
 }
 

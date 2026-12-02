@@ -372,6 +372,9 @@ export default function RulesEngineView({ documents, initialSelectedDocId, userR
               {evaluation && (
                 <span className="text-[10px] text-slate-500 font-mono">
                   {new Date(evaluation.created_at).toLocaleString("es-MX")}
+                  {evaluation.evaluated_text_length !== undefined && evaluation.evaluated_text_length !== null && (
+                    <> · Texto evaluado: {evaluation.evaluated_text_length.toLocaleString("es-MX")} caracteres</>
+                  )}
                 </span>
               )}
             </div>

@@ -12,6 +12,7 @@ from app.models.rule import (
 )
 from app.models.document import Document
 from app.models.user import User
+from app.models.audit_log import AuditLog
 from app.core.security import LegalRoles
 from app.schemas.rule import LegalRuleCreate, LegalRuleUpdate, RuleVerificationRequest
 from app.services.rules.rule_engine import DeterministicRuleEngine
@@ -316,6 +317,28 @@ class RuleService:
 
         self.db.commit()
         self.db.refresh(db_eval)
+
+        # Bitácora forense: registrar la evaluación de reglas deterministas.
+        self.db.add(AuditLog(
+            tenant_id=tenant_id,
+            user_id=user.id,
+            action="RULE_EVALUATED",
+            resource_type="DOCUMENT",
+            resource_id=str(document.id),
+            details={
+                "evaluation_id": str(db_eval.id),
+                "compliance_score": eval_result["compliance_score"],
+                "passed_count": eval_result["passed_count"],
+                "failed_count": eval_result["failed_count"],
+                "pending_count": eval_result["pending_count"],
+                "evaluated_text_length": len(raw_text or ""),
+            }
+        ))
+        self.db.commit()
+
+        # Longitud del texto realmente evaluado (atributo transitorio, no
+        # columna: solo para transparencia en la respuesta de esta evaluación).
+        db_eval.evaluated_text_length = len(raw_text or "")
         return db_eval
 
     def list_document_evaluations(self, tenant_id: uuid.UUID, user: User, document_id: uuid.UUID) -> List[RuleEvaluation]:

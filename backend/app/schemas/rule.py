@@ -134,6 +134,9 @@ class RuleEvaluationResponse(BaseModel):
     compliance_score: float
     created_at: datetime
     details: List[RuleEvaluationDetailResponse] = []
+    # Longitud (caracteres) del texto realmente evaluado. Solo se informa en
+    # la evaluación recién creada; en el historial puede venir vacío.
+    evaluated_text_length: Optional[int] = None
 
 
 class RuleVerificationRequest(BaseModel):

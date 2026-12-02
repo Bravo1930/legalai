@@ -142,7 +142,7 @@ export default function DashboardPage() {
     {
       id: "initial",
       sender: "assistant",
-      text: "Hola, soy el Asistente Jurídico de LegalAI México con Inferencia Soberana local. ¿En qué asunto procesal, contractual o normativo le puedo asistir hoy?",
+      text: "Hola, soy el Asistente Jurídico de LegalAI México. ¿En qué asunto procesal, contractual o normativo le puedo asistir hoy?",
       time: "Ahora"
     }
   ]);
@@ -174,23 +174,15 @@ export default function DashboardPage() {
       };
       setChatMessages((prev) => [...prev, assistantMsg]);
     } catch (err: any) {
-      let fallbackText = "Conforme a la legislación mexicana aplicable:\n\n";
-      const q = text.toLowerCase();
-      if (q.includes("confidencialidad") || q.includes("lfppi")) {
-        fallbackText += "Conforme al Artículo 82 y 85 de la LFPPI, la cláusula debe definir explícitamente la información reservada, el secreto industrial y las medidas técnicas adoptadas para su salvaguarda.";
-      } else if (q.includes("pagaré") || q.includes("lgtoc")) {
-        fallbackText += "Conforme al Artículo 170 de la LGTOC, el pagaré debe contener la mención de ser pagaré, la promesa incondicional de pagar una suma determinada, nombre del beneficiario, época y lugar de pago, fecha y lugar de suscripción, y la firma del suscriptor.";
-      } else if (q.includes("mercantil") || q.includes("demanda")) {
-        fallbackText += "Conforme al Artículo 1378 del Código de Comercio, el término para contestar una demanda en juicio oral mercantil es de nueve días hábiles siguientes al emplazamiento.";
-      } else {
-        fallbackText += "He registrado su consulta. Recomiendo verificar la correspondencia con las tesis y jurisprudencias aplicables de la Suprema Corte de Justicia de la Nación.";
-      }
+      // Sin respuestas enlatadas: si la petición al chat falla, la IA no está
+      // disponible. El aviso honesto lo da también el backend cuando Ollama cae.
+      const unavailableText = "⚠️ La IA está temporalmente no disponible: no se pudo conectar con el servidor Ollama local. Inténtalo de nuevo más tarde.";
       setChatMessages((prev) => [
         ...prev,
         {
           id: Math.random().toString(36).substring(2, 9),
           sender: "assistant",
-          text: fallbackText,
+          text: unavailableText,
           time: new Date().toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit" })
         }
       ]);
@@ -213,6 +205,7 @@ export default function DashboardPage() {
 
   // Módulo de IA (Ollama Local)
   const [aiModels, setAiModels] = useState<AIModelInfo[]>([]);
+  const [aiUnavailable, setAiUnavailable] = useState(false);
   const [selectedModel, setSelectedModel] = useState<string>("");
   const [selectedAgent, setSelectedAgent] = useState<string>("FULL_SUITE");
   const [selectedDocForAI, setSelectedDocForAI] = useState<string>("");
@@ -322,13 +315,24 @@ export default function DashboardPage() {
     try {
       const models = await api.listAIModels();
       setAiModels(models);
+      setAiUnavailable(models.length === 0);
       if (models.length > 0) {
         const defaultM = models.find(m => m.name.includes("qwen3.5") || m.name.includes("qwen2.5-coder:7b")) || models[0];
         setSelectedModel(defaultM.name);
       }
     } catch (err) {
       console.error("Error al cargar modelos de Ollama:", err);
+      setAiModels([]);
+      setAiUnavailable(true);
     }
+  };
+
+  // Al abrir el chat, comprobar de nuevo la disponibilidad de la IA.
+  const handleToggleChat = () => {
+    if (!chatOpen) {
+      loadAIModels();
+    }
+    setChatOpen((prev) => !prev);
   };
 
   const handleUploadSubmit = async (e: React.FormEvent) => {
@@ -997,7 +1001,12 @@ export default function DashboardPage() {
 
               {/* Documents Table */}
               <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-                {documents.length === 0 ? (
+                {loadingDocs && documents.length === 0 ? (
+                  <div className="text-center py-12 text-slate-400">
+                    <RefreshCw className="h-10 w-10 mx-auto mb-2 opacity-40 animate-spin" />
+                    <p className="text-sm font-medium">Cargando documentos de la bóveda...</p>
+                  </div>
+                ) : documents.length === 0 ? (
                   <div className="text-center py-12 text-slate-400">
                     <FileText className="h-10 w-10 mx-auto mb-2 opacity-40" />
                     <p className="text-sm font-medium">No se encontraron documentos en la bóveda.</p>
@@ -1010,17 +1019,17 @@ export default function DashboardPage() {
                         <tr className="bg-slate-50 text-slate-600 font-semibold text-left">
                           <th className="py-3 px-4">Título / Archivo</th>
                           <th className="py-3 px-4">Clasificación</th>
-                          <th className="py-3 px-4">Hash SHA-256</th>
-                          <th className="py-3 px-4">Páginas</th>
+                          <th className="py-3 px-4 hidden lg:table-cell">Hash SHA-256</th>
+                          <th className="py-3 px-4 hidden md:table-cell">Páginas</th>
                           <th className="py-3 px-4">Fecha</th>
-                          <th className="py-3 px-4 text-right">Acciones</th>
+                          <th className="py-3 px-4 text-right sticky right-0 bg-slate-50">Acciones</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
                         {documents.slice((docPage - 1) * docPageSize, docPage * docPageSize).map((d) => (
                           <tr key={d.id} className="hover:bg-slate-50 transition-colors">
                             <td className="py-3 px-4">
-                              <span className="font-bold text-slate-900 block">{d.title}</span>
+                              <span className="font-bold text-slate-900 block max-w-[240px] truncate" title={d.title}>{d.title}</span>
                               <span className="text-[11px] text-slate-500 font-mono">{d.filename} • {(d.file_size_bytes / 1024).toFixed(1)} KB</span>
                             </td>
                             <td className="py-3 px-4">
@@ -1028,20 +1037,20 @@ export default function DashboardPage() {
                                 {d.doc_type}
                               </span>
                             </td>
-                            <td className="py-3 px-4 font-mono text-[11px] text-slate-600">
+                            <td className="py-3 px-4 font-mono text-[11px] text-slate-600 hidden lg:table-cell">
                               <span title={d.sha256_hash} className="cursor-help">
                                 {d.sha256_hash.slice(0, 12)}...
                               </span>
                             </td>
-                            <td className="py-3 px-4 text-slate-700 font-medium">{d.page_count} pág(s)</td>
+                            <td className="py-3 px-4 text-slate-700 font-medium hidden md:table-cell">{d.page_count} pág(s)</td>
                             <td className="py-3 px-4 text-slate-500 font-mono">{new Date(d.created_at).toLocaleDateString()}</td>
-                            <td className="py-3 px-4 text-right space-x-1.5 whitespace-nowrap">
+                            <td className="py-3 px-4 text-right space-x-1.5 whitespace-nowrap sticky right-0 bg-white">
                               <button
                                 onClick={() => handleOpenPreview(d.id)}
                                 className="px-2 py-1 text-slate-700 bg-slate-100 hover:bg-slate-200 rounded font-semibold text-[11px] inline-flex items-center space-x-1"
                               >
                                 <Eye className="h-3.5 w-3.5 text-slate-600" />
-                                <span>Vista</span>
+                                <span className="hidden sm:inline">Vista</span>
                               </button>
                               <button
                                 onClick={() => {
@@ -1051,7 +1060,7 @@ export default function DashboardPage() {
                                 className="px-2 py-1 text-slate-900 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded font-semibold text-[11px] inline-flex items-center space-x-1"
                               >
                                 <BookOpen className="h-3.5 w-3.5 text-amber-700" />
-                                <span>Revisar</span>
+                                <span className="hidden sm:inline">Revisar</span>
                               </button>
                               <button
                                 onClick={() => {
@@ -1061,7 +1070,7 @@ export default function DashboardPage() {
                                 className="px-2 py-1 text-rose-800 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded font-semibold text-[11px] inline-flex items-center space-x-1"
                               >
                                 <ShieldAlert className="h-3.5 w-3.5 text-rose-600" />
-                                <span>Auditoría</span>
+                                <span className="hidden sm:inline">Auditoría</span>
                               </button>
                               <button
                                 onClick={() => {
@@ -1071,14 +1080,14 @@ export default function DashboardPage() {
                                 className="px-2 py-1 text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded font-semibold text-[11px] inline-flex items-center space-x-1"
                               >
                                 <GitMerge className="h-3.5 w-3.5 text-blue-600" />
-                                <span>Flujo</span>
+                                <span className="hidden sm:inline">Flujo</span>
                               </button>
                               <button
                                 onClick={() => handleDownload(d.id, d.filename)}
                                 className="px-2 py-1 text-slate-900 bg-amber-400 hover:bg-amber-300 rounded font-semibold text-[11px] inline-flex items-center space-x-1"
                               >
                                 <Download className="h-3.5 w-3.5" />
-                                <span>Descargar</span>
+                                <span className="hidden sm:inline">Descargar</span>
                               </button>
                             </td>
                           </tr>
@@ -1180,6 +1189,16 @@ export default function DashboardPage() {
                   </div>
                 )}
 
+                {aiModels.length === 0 && (
+                  <div className="mb-6 p-4 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-xs flex items-start space-x-2">
+                    <AlertTriangle className="h-5 w-5 text-amber-600 flex-shrink-0 mt-0.5" />
+                    <div>
+                      <span className="font-bold">IA no disponible: no se detectaron modelos en Ollama.</span>
+                      <p className="mt-0.5">Revisa el túnel/servidor Ollama antes de intentar un análisis. El botón de análisis está deshabilitado hasta que haya al menos un modelo disponible.</p>
+                    </div>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
                   <div>
                     <label className="block text-xs font-semibold text-slate-700 mb-1">Documento a Analizar</label>
@@ -1214,7 +1233,8 @@ export default function DashboardPage() {
                     <select
                       value={selectedModel}
                       onChange={(e) => setSelectedModel(e.target.value)}
-                      className="w-full text-xs p-2.5 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-600 bg-white font-mono"
+                      disabled={aiModels.length === 0}
+                      className="w-full text-xs p-2.5 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-600 bg-white font-mono disabled:opacity-50"
                     >
                       {aiModels.map((m) => (
                         <option key={m.name} value={m.name}>
@@ -1241,7 +1261,7 @@ export default function DashboardPage() {
                 <div className="flex justify-end">
                   <button
                     onClick={handleRunAIAnalysis}
-                    disabled={analyzing || !selectedDocForAI}
+                    disabled={analyzing || !selectedDocForAI || aiModels.length === 0}
                     className="px-6 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold shadow-md transition-all flex items-center space-x-2 disabled:opacity-50"
                   >
                     <Sparkles className={`h-4 w-4 ${analyzing ? "animate-spin" : ""}`} />
@@ -1612,7 +1632,7 @@ export default function DashboardPage() {
                   <span>Asistente Jurídico LegalAI</span>
                 </h3>
                 <span className="text-[10px] text-amber-400/90 font-mono block">
-                  Inferencia Soberana (Ollama Local)
+                  {aiUnavailable ? "IA temporalmente no disponible" : "Inferencia Soberana (Ollama Local)"}
                 </span>
               </div>
             </div>
@@ -1625,6 +1645,11 @@ export default function DashboardPage() {
           </div>
 
           {/* Quick Legal Prompt Chips */}
+          {aiUnavailable && (
+            <div className="p-3 bg-amber-500/10 border-b border-amber-500/30 text-amber-200 text-[11px] leading-relaxed">
+              ⚠️ La IA está temporalmente no disponible: no se pudo conectar con el servidor Ollama local. Las respuestas de referencia de los temas predefinidos no usan inferencia de IA.
+            </div>
+          )}
           <div className="p-2 bg-slate-950/70 border-b border-slate-800/80 overflow-x-auto flex gap-1.5 text-[10px]">
             <button
               onClick={() => handleSendChatMessage("¿Cómo redactar una cláusula de confidencialidad conforme a la LFPPI?")}
@@ -1704,7 +1729,7 @@ export default function DashboardPage() {
 
       {/* Floating AI Assistant Button (Responsive, strictly inside viewport at 714x848) */}
       <button
-        onClick={() => setChatOpen((prev) => !prev)}
+        onClick={handleToggleChat}
         aria-label="Abrir Asistente Jurídico de IA"
         className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-40 p-3 sm:p-3.5 bg-gradient-to-tr from-slate-950 via-slate-900 to-indigo-950 hover:to-indigo-900 text-amber-400 border border-amber-400/40 rounded-full shadow-[0_8px_30px_rgb(0,0,0,0.3)] transition-all hover:scale-105 active:scale-95 group focus:outline-none focus:ring-2 focus:ring-amber-400/50"
       >

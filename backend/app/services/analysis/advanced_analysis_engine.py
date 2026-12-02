@@ -9,6 +9,7 @@ from fastapi import HTTPException, status
 
 from app.models.document import Document, DocumentVersion
 from app.models.user import User
+from app.models.audit_log import AuditLog
 from app.models.rule import LegalRule, RuleEvaluationStatus
 from app.models.advanced_analysis import (
     AdvancedAnalysisSession, LegalFinding, ClauseDecomposition, VersionComparison,
@@ -163,7 +164,21 @@ class AdvancedAnalysisEngine:
 
         elapsed_ms = int((time.time() - start_time) * 1000)
 
-        # 8. Persistencia en Base de Datos
+        # 8. Persistencia en Base de Datos (idempotente por documento: una
+        # re-ejecución reemplaza la sesión anterior del mismo documento para
+        # no duplicar hallazgos ni inflar los KPIs de la Matriz de Riesgos).
+        # Se borra objeto por objeto (NO borrado masivo de query) para que la
+        # cascada ORM "delete-orphan" elimine sus hallazgos y cláusulas.
+        previous_sessions = self.db.query(AdvancedAnalysisSession).filter(
+            AdvancedAnalysisSession.tenant_id == tenant_id,
+            AdvancedAnalysisSession.document_id == document_id,
+            *([AdvancedAnalysisSession.document_version_id == version_id] if version_id is not None else [])
+        ).all()
+        for prev_session in previous_sessions:
+            self.db.delete(prev_session)
+        if previous_sessions:
+            self.db.flush()
+
         session_id = uuid.uuid4()
         summary_text = (
             f"Análisis jurídico completado en {elapsed_ms}ms sobre {len(decomposed_clauses)} cláusulas/secciones. "
@@ -237,6 +252,23 @@ class AdvancedAnalysisEngine:
 
         self.db.commit()
         self.db.refresh(db_session)
+
+        # Bitácora forense: registrar la corrida de auditoría integral
+        # (mismo nombre de acción que usa el orquestador de agentes de IA).
+        self.db.add(AuditLog(
+            tenant_id=tenant_id,
+            user_id=user.id,
+            action="AI_DOCUMENT_ANALYSIS",
+            resource_type="DOCUMENT",
+            resource_id=str(document_id),
+            details={
+                "session_id": str(session_id),
+                "findings_count": len(all_findings_raw),
+                "overall_risk_score": overall_score,
+                "overall_severity": str(overall_severity),
+            }
+        ))
+        self.db.commit()
         return db_session
 
     def get_latest_session(self, tenant_id: uuid.UUID, user: User, document_id: uuid.UUID) -> Optional[AdvancedAnalysisSession]:

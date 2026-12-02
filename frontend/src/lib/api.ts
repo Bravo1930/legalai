@@ -182,6 +182,14 @@ class ApiClient {
     return res.json();
   }
 
+  async getCase(caseId: string): Promise<Case> {
+    const res = await fetch(`${API_BASE_URL}/cases/${caseId}`, {
+      headers: { ...this.getAuthHeader() },
+    });
+    if (!res.ok) throw new Error("Error al consultar detalle del expediente");
+    return res.json();
+  }
+
   async createCase(data: any): Promise<Case> {
     const res = await fetch(`${API_BASE_URL}/cases`, {
       method: "POST",
@@ -201,6 +209,14 @@ class ApiClient {
       headers: { ...this.getAuthHeader() },
     });
     if (!res.ok) throw new Error("Error al listar clientes");
+    return res.json();
+  }
+
+  async getClient(clientId: string): Promise<Client> {
+    const res = await fetch(`${API_BASE_URL}/clients/${clientId}`, {
+      headers: { ...this.getAuthHeader() },
+    });
+    if (!res.ok) throw new Error("Error al consultar detalle del cliente");
     return res.json();
   }
 
@@ -549,6 +565,7 @@ class ApiClient {
   async getDocumentWorkflow(documentId: string): Promise<DocumentWorkflow> {
     const res = await fetch(`${API_BASE_URL}/workflow/document/${documentId}`, {
       headers: { ...this.getAuthHeader() },
+      cache: "no-store",
     });
     if (!res.ok) throw new Error("Error al consultar flujo de trabajo del documento");
     return res.json();
@@ -565,6 +582,7 @@ class ApiClient {
   async getAllowedTransitions(workflowId: string): Promise<AllowedTransitionOption[]> {
     const res = await fetch(`${API_BASE_URL}/workflow/${workflowId}/allowed-transitions`, {
       headers: { ...this.getAuthHeader() },
+      cache: "no-store",
     });
     if (!res.ok) throw new Error("Error al consultar transiciones permitidas");
     return res.json();

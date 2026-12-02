@@ -2,7 +2,7 @@ import time
 from typing import List, Optional
 from uuid import UUID
 from pydantic import BaseModel
-from fastapi import APIRouter, BackgroundTasks, Depends
+from fastapi import APIRouter, BackgroundTasks, Depends, status
 from sqlalchemy.orm import Session
 from app.db.session import get_db, SessionLocal
 from app.core.logging import logger
@@ -12,7 +12,7 @@ from app.schemas.ai import AIModelInfo, AIAnalysisRequest, AIAnalysisResponse
 from app.services.ai.ollama_client import ollama_client
 from app.services.ai.orchestrator import AIOrchestrator
 from app.services.auth_service import get_current_user
-from app.core.errors import ForbiddenException, NotFoundException
+from app.core.errors import AppException, ForbiddenException, NotFoundException
 
 router = APIRouter()
 
@@ -75,9 +75,18 @@ async def chat_assistant(
         model_used = chat_resp.get("model", "qwen3.5")
     except Exception as ex:
         logger.warning(f"Ollama chat no disponible ({ex}), aplicando respuesta fundamentada:")
+        # Honestidad: avisar ANTES que cualquier contenido que la IA está caída.
+        # Las respuestas de referencia de temas predefinidos se conservan, pero
+        # etiquetadas explícitamente como tales (sin inferencia de IA).
+        notice = (
+            "⚠️ **La IA está temporalmente no disponible:** no se pudo conectar "
+            "con el servidor Ollama local. Inténtalo de nuevo más tarde."
+        )
+        reference_label = "*Respuesta de referencia (sin inferencia de IA):*\n\n"
         q = request.message.lower()
         if "confidencialidad" in q or "lfppi" in q or "secreto" in q:
             reply_text = (
+                notice + "\n\n" + reference_label +
                 "**Cláusula de Confidencialidad y Secreto Industrial (LFPPI):**\n\n"
                 "Conforme a los Artículos 82, 85 y 386 de la Ley Federal de Protección a la Propiedad Industrial:\n\n"
                 "> *\"Las Partes se obligan a guardar estricta reserva y secreto industrial sobre toda la información técnica, comercial o financiera...\"*\n\n"
@@ -88,6 +97,7 @@ async def chat_assistant(
             )
         elif "pagaré" in q or "lgtoc" in q or "título" in q:
             reply_text = (
+                notice + "\n\n" + reference_label +
                 "**Requisitos del Pagaré conforme a la Legislación Mexicana:**\n\n"
                 "De acuerdo con el Artículo 170 de la Ley General de Títulos y Operaciones de Crédito (LGTOC), debe contener:\n\n"
                 "1. La mención de ser pagaré, inserta en el texto del documento.\n"
@@ -99,16 +109,17 @@ async def chat_assistant(
             )
         elif "mercantil" in q or "plazo" in q or "demanda" in q or "contestación" in q:
             reply_text = (
+                notice + "\n\n" + reference_label +
                 "**Términos Procesales en Juicio Oral Mercantil (Código de Comercio):**\n\n"
                 "Conforme al Artículo 1378 del Código de Comercio, el demandado cuenta con un término de **nueve días hábiles** siguientes a aquel en que surta efectos el emplazamiento para dar contestación a la demanda por escrito."
             )
         else:
             reply_text = (
-                f"**Consulta Jurídica Recibida:**\n\n"
-                f"He procesado su planteamiento sobre: *\"{request.message.strip()}\"*. "
-                f"Para un dictamen definitivo, el motor de LegalAI recomienda cotejar la jurisdicción territorial pactada y las tesis jurisprudenciales de la SCJN aplicables."
+                notice + "\n\n"
+                "No puedo analizar tu consulta sin conexión al servidor Ollama local. "
+                "Verifica que el servidor esté en línea y vuelve a intentarlo más tarde."
             )
-        model_used = "Inferencia Soberana (Fallback)"
+        model_used = "no disponible (Ollama sin conexión)"
 
     elapsed = int((time.time() - start_time) * 1000)
     return AIChatMessageResponse(
@@ -191,6 +202,17 @@ async def analyze_document(
     """
     if current_user.role == "SUPER_ADMIN":
         raise ForbiddenException("El administrador de plataforma no tiene acceso al análisis de documentos de despachos.")
+
+    # Guarda: no aceptar un trabajo que fallará después si Ollama no tiene
+    # ningún modelo disponible. Mejor un 503 claro ahora que un 202 que
+    # termina en "failed" minutos después.
+    available_models = await ollama_client.list_models()
+    if not available_models:
+        raise AppException(
+            "Ollama no disponible: no hay modelos detectados. Revisa el túnel/servidor Ollama antes de intentar un análisis.",
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            code="OLLAMA_UNAVAILABLE",
+        )
 
     analysis = AIOrchestrator.create_analysis_job(
         db=db,

@@ -27,7 +27,9 @@ const ACTIONS = [
   "RULE_CREATED",
   "MODIFICATION_GENERATED",
   "MODIFICATION_REVIEWED",
-  "LOGIN_SUCCESS"
+  "LOGIN_SUCCESS",
+  "USER_LOGIN",
+  "AI_DOCUMENT_ANALYSIS"
 ];
 
 export default function AuditView({ userRole }: { userRole?: string }) {
@@ -145,7 +147,12 @@ export default function AuditView({ userRole }: { userRole?: string }) {
 
       {/* Audit Log Table */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        {filteredLogs.length === 0 ? (
+        {loading && filteredLogs.length === 0 ? (
+          <div className="text-center py-12 text-slate-400">
+            <RefreshCw className="h-10 w-10 mx-auto mb-2 opacity-30 animate-spin" />
+            <p className="text-sm font-semibold text-slate-700">Cargando bitácora forense...</p>
+          </div>
+        ) : filteredLogs.length === 0 ? (
           <div className="text-center py-12 text-slate-400">
             <ShieldCheck className="h-10 w-10 mx-auto mb-2 opacity-30 text-slate-500" />
             <p className="text-sm font-semibold text-slate-700">No se encontraron eventos forenses registrados.</p>

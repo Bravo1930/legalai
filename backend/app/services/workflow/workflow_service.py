@@ -9,6 +9,7 @@ from app.models.workflow import (
 )
 from app.models.document import Document
 from app.models.user import User
+from app.models.audit_log import AuditLog
 from app.core.errors import ValidationException, ForbiddenException, NotFoundException
 from app.core.logging import logger
 from app.services.workflow.engine import WorkflowEngine
@@ -369,6 +370,8 @@ class WorkflowService:
 
         self._verify_tenant_access(tenant_id, user)
 
+        from_state = wf.current_state
+
         updated_wf = self.engine.execute_transition(
             workflow=wf,
             to_state=target_state,
@@ -376,24 +379,58 @@ class WorkflowService:
             reason=reason,
             metadata=metadata
         )
+        to_state = updated_wf.current_state
 
-        # Disparar alertas temáticas
-        if target_state == WorkflowState.PENDING_REVIEW:
-            self.notification_service.notify_team(
-                workflow=wf,
-                notification_type=NotificationType.PENDING_REVIEW_ALERT,
-                title="🔍 Documento Listo para Revisión",
-                message=f"El documento ha pasado al estado 'Pendiente de revisión'.",
-                exclude_user_id=user.id
-            )
-        elif target_state == WorkflowState.PENDING_APPROVAL:
-            self.notification_service.notify_team(
-                workflow=wf,
-                notification_type=NotificationType.PENDING_APPROVAL_ALERT,
-                title="⚖️ Aprobación Requerida",
-                message=f"El documento está listo y espera aprobación jurídica formal.",
-                exclude_user_id=user.id
-            )
+        # Bitácora forense: registrar la transición de estado.
+        self.db.add(AuditLog(
+            tenant_id=tenant_id,
+            user_id=user.id,
+            action="WORKFLOW_TRANSITION",
+            resource_type="DOCUMENT",
+            resource_id=str(wf.document_id),
+            details={
+                "from_state": str(from_state),
+                "to_state": str(to_state),
+                "workflow_id": str(wf.id),
+                "reason": reason,
+                "trigger_type": "USER_ACTION",
+            }
+        ))
+
+        # Notificación genérica de cambio de estado para TODAS las transiciones:
+        # al usuario actor (que de otro modo nunca recibiría avisos en un
+        # despacho de un solo usuario) y al resto del equipo asignado.
+        state_labels = {
+            WorkflowState.RECEIVED: "Recibido",
+            WorkflowState.PENDING_PROCESSING: "Pendiente de procesamiento",
+            WorkflowState.PROCESSING: "En procesamiento",
+            WorkflowState.ANALYSIS_COMPLETED: "Análisis completado",
+            WorkflowState.WITH_OBSERVATIONS: "Con observaciones",
+            WorkflowState.PENDING_REVIEW: "Pendiente de revisión",
+            WorkflowState.IN_CORRECTION: "En corrección",
+            WorkflowState.PENDING_APPROVAL: "Pendiente de aprobación",
+            WorkflowState.APPROVED: "Aprobado",
+            WorkflowState.REJECTED: "Rechazado",
+            WorkflowState.ARCHIVED: "Archivado",
+        }
+        from_label = state_labels.get(str(from_state), str(from_state))
+        to_label = state_labels.get(str(to_state), str(to_state))
+        change_message = f"El documento pasó de '{from_label}' a '{to_label}'."
+        self.notification_service.emit_notification(
+            tenant_id=tenant_id,
+            recipient_id=user.id,
+            notification_type=NotificationType.WORKFLOW_STATE_CHANGED,
+            title="🔄 Cambio de estado en documento",
+            message=change_message,
+            document_id=wf.document_id
+        )
+        self.notification_service.notify_team(
+            workflow=wf,
+            notification_type=NotificationType.WORKFLOW_STATE_CHANGED,
+            title="🔄 Cambio de estado en documento",
+            message=change_message,
+            exclude_user_id=user.id
+        )
 
         self.db.commit()
         return updated_wf

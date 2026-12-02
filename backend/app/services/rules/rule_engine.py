@@ -429,6 +429,44 @@ class DeterministicRuleEngine:
         pending = 0
         not_applicable = 0
 
+        # Resguardo contra falsos NO CONFORME por texto insuficiente: si el texto
+        # extraído está vacío o tiene menos de 10 caracteres, ninguna condición
+        # puede comprobarse con certeza absoluta, así que las reglas se catalogan
+        # como PENDING_HUMAN_REVIEW y NUNCA como NON_COMPLIANT (principio 3 del
+        # motor determinista).
+        if not raw_text or len(raw_text.strip()) < 10:
+            for rule in rules:
+                if not rule.is_active:
+                    continue
+                pending += 1
+                details.append({
+                    "rule_id": rule.id,
+                    "rule_code": rule.rule_code,
+                    "rule_name": rule.name,
+                    "category": rule.category,
+                    "severity": rule.severity,
+                    "status": RuleEvaluationStatus.PENDING_HUMAN_REVIEW,
+                    "matched_evidence": None,
+                    "failure_reason": (
+                        "Texto insuficiente para verificación determinista "
+                        "(menos de 10 caracteres extraídos): la regla no puede "
+                        "comprobarse con certeza y requiere revisión humana."
+                    )
+                })
+
+            applicable_total = passed + failed + pending
+            compliance_score = round((passed / applicable_total * 100), 2) if applicable_total > 0 else 100.0
+
+            return {
+                "total_rules_evaluated": len(details),
+                "passed_count": passed,
+                "failed_count": failed,
+                "pending_count": pending,
+                "not_applicable_count": not_applicable,
+                "compliance_score": compliance_score,
+                "details": details
+            }
+
         for rule in rules:
             if not rule.is_active:
                 continue

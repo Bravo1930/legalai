@@ -118,6 +118,58 @@ def test_analyze_document_with_known_errors(client, lawyer_headers):
     assert len(first_clause["summary"]) > 5
 
 
+def test_repeated_analysis_does_not_duplicate_findings(client, lawyer_headers):
+    """Re-auditar el mismo documento reemplaza la sesión anterior: cada código
+    OBS aparece una sola vez y solo queda una sesión vigente del documento.
+
+    Defecto 4: antes, cada re-auditoría creaba una sesión nueva y los
+    hallazgos se duplicaban en la Matriz de Riesgos e inflaban los KPIs.
+    """
+    # 1. Cargar documento con errores conocidos
+    file_bytes = KNOWN_ERRORS_CONTRACT.strip().encode("utf-8")
+    upload_res = client.post(
+        f"{settings.API_V1_PREFIX}/documents/upload",
+        files={"file": ("contrato_con_errores_conocidos.txt", io.BytesIO(file_bytes), "text/plain")},
+        data={"doc_type": "CONTRATO", "title": "Contrato de Prueba con Errores Críticos Conocidos"},
+        headers=lawyer_headers
+    )
+    assert upload_res.status_code == 200
+    doc_id = upload_res.json()["id"]
+
+    # 2. Primera auditoría
+    first = client.post(
+        f"{settings.API_V1_PREFIX}/advanced-analysis/analyze/{doc_id}",
+        headers=lawyer_headers
+    )
+    assert first.status_code == 201
+    first_data = first.json()
+    assert first_data["findings_count"] >= 4
+
+    # 3. Segunda auditoría sobre el mismo documento
+    second = client.post(
+        f"{settings.API_V1_PREFIX}/advanced-analysis/analyze/{doc_id}",
+        headers=lawyer_headers
+    )
+    assert second.status_code == 201
+    second_data = second.json()
+
+    # La segunda auditoría reemplaza a la primera: mismo número de hallazgos
+    # y cada código OBS aparece una sola vez (sin duplicados).
+    assert second_data["findings_count"] == first_data["findings_count"]
+    codes = [f["finding_code"] for f in second_data["findings"]]
+    assert len(codes) == len(set(codes))
+
+    # Solo queda UNA sesión vigente para este documento, y es la segunda.
+    sessions_res = client.get(
+        f"{settings.API_V1_PREFIX}/advanced-analysis/sessions",
+        headers=lawyer_headers
+    )
+    assert sessions_res.status_code == 200
+    doc_sessions = [s for s in sessions_res.json() if s["document_id"] == doc_id]
+    assert len(doc_sessions) == 1
+    assert doc_sessions[0]["id"] == second_data["id"]
+
+
 def test_human_in_the_loop_finding_review(client, lawyer_headers):
     """Prueba que un abogado titular valide y dictamine una observación (HITL)."""
     # 1. Obtener última sesión de análisis

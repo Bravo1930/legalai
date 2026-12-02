@@ -156,11 +156,15 @@ export default function WorkflowView({
     setExecutingTransition(true);
     setErrorMsg(null);
     try {
-      await api.executeWorkflowTransition(
+      // Usar de inmediato el workflow que devuelve el POST (respuesta
+      // autoritativa) para que el badge y el stepper se actualicen sin
+      // esperar al re-GET; después se refresca todo con loadWorkflow.
+      const returned = await api.executeWorkflowTransition(
         workflow.id,
         transitionTarget.target_state,
         transitionReason || undefined
       );
+      setWorkflow(returned);
       setSuccessMsg(`Estado cambiado exitosamente a: ${STATE_CONFIG[transitionTarget.target_state]?.label || transitionTarget.target_state}`);
       setTransitionTarget(null);
       setTransitionReason("");

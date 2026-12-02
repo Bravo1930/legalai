@@ -164,6 +164,66 @@ def test_rule_engine_unverifiable_yields_pending_review():
     assert "revisión manual del abogado" in res["failure_reason"].lower()
 
 
+def test_rule_engine_empty_text_yields_pending_review_not_non_compliant():
+    """
+    RESGUARDO DEL DEFECTO 5:
+    Con texto vacío o de menos de 10 caracteres, ninguna regla puede
+    comprobarse con certeza: TODAS las reglas activas deben quedar
+    PENDING_HUMAN_REVIEW y NINGUNA como NON_COMPLIANT. Un texto vacío
+    nunca debe producir un falso NO CONFORME (p. ej. REG-DATOS-LFPDPPP).
+    """
+    engine = DeterministicRuleEngine()
+
+    rules = [
+        LegalRule(
+            id=uuid.uuid4(),
+            tenant_id=uuid.uuid4(),
+            rule_code="REG-DATOS-LFPDPPP",
+            name="Protección de Datos Personales",
+            description="El documento debe mencionar datos personales y aviso de privacidad",
+            category=RuleCategory.MANDATORY_CLAUSE,
+            severity=RuleSeverity.CRITICAL,
+            is_active=True,
+            scope={"doc_types": ["*"]},
+            condition_definition={
+                "operator": RuleOperator.CONTAINS_ALL_KEYWORDS,
+                "parameters": {"keywords": ["datos personales", "aviso de privacidad"]}
+            },
+            expected_outcome="Mención de datos personales y aviso de privacidad."
+        ),
+        LegalRule(
+            id=uuid.uuid4(),
+            tenant_id=uuid.uuid4(),
+            rule_code="REG-TEST-EMPTY",
+            name="Cláusula de prueba",
+            description="Regla de prueba",
+            category=RuleCategory.MANDATORY_CLAUSE,
+            severity=RuleSeverity.HIGH,
+            is_active=True,
+            scope={"doc_types": ["*"]},
+            condition_definition={
+                "operator": RuleOperator.CONTAINS_ALL_KEYWORDS,
+                "parameters": {"keywords": ["objeto"]}
+            },
+            expected_outcome="Mención del objeto."
+        ),
+    ]
+
+    doc = Document(id=uuid.uuid4(), doc_type="CONTRATO")
+
+    for raw_text in ["", "   ", "corto"]:
+        res = engine.evaluate_document(doc, raw_text, rules)
+        assert res["failed_count"] == 0
+        assert res["passed_count"] == 0
+        assert res["pending_count"] == 2
+        assert res["total_rules_evaluated"] == 2
+        assert all(
+            d["status"] == RuleEvaluationStatus.PENDING_HUMAN_REVIEW
+            for d in res["details"]
+        )
+        assert "Texto insuficiente" in res["details"][0]["failure_reason"]
+
+
 def test_rule_engine_scope_filtering():
     engine = DeterministicRuleEngine()
 

@@ -223,7 +223,12 @@ export default function RisksView({ documents, onNavigateToReview, userRole }: {
 
       {/* Risks Table */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
-        {filteredFindings.length === 0 ? (
+        {loading && filteredFindings.length === 0 ? (
+          <div className="text-center py-12 text-slate-400">
+            <RefreshCw className="h-10 w-10 mx-auto mb-2 opacity-30 animate-spin" />
+            <p className="text-sm font-semibold text-slate-800">Cargando matriz de riesgos...</p>
+          </div>
+        ) : filteredFindings.length === 0 ? (
           <div className="text-center py-12 text-slate-400">
             <CheckCircle2 className="h-10 w-10 mx-auto mb-2 text-emerald-500 opacity-60" />
             <p className="text-sm font-semibold text-slate-800">No se encontraron riesgos bajo los filtros actuales.</p>

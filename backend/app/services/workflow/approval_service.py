@@ -8,6 +8,7 @@ from app.models.workflow import (
 )
 from app.models.document import Document
 from app.models.user import User
+from app.models.audit_log import AuditLog
 from app.core.errors import ValidationException, ForbiddenException, NotFoundException
 from app.core.logging import logger
 
@@ -103,6 +104,22 @@ class ApprovalService:
             self.db.add(transition)
 
         self.db.flush()
+
+        # Bitácora forense: registrar la aprobación formal emitida.
+        self.db.add(AuditLog(
+            tenant_id=workflow.tenant_id,
+            user_id=user.id,
+            action="APPROVAL_SUBMITTED",
+            resource_type="DOCUMENT",
+            resource_id=str(doc.id),
+            details={
+                "scope": scope,
+                "version_number": current_version_number,
+                "reviewer_license": effective_license,
+            }
+        ))
+        self.db.flush()
+
         name_display = user.full_name if any(user.full_name.startswith(p) for p in ["Lic.", "Dr.", "Dra.", "Ing."]) else f"Lic. {user.full_name}"
         logger.info(
             f"[ApprovalService] Aprobación {scope} registrada para Doc:{doc.id} v{current_version_number} "
