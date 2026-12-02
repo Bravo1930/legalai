@@ -729,7 +729,13 @@ export default function DashboardPage() {
             {/* Centro de Notificaciones In-App */}
             <div className="relative">
               <button
-                onClick={() => setShowNotifMenu(!showNotifMenu)}
+                onClick={() => {
+                  // Refrescar al abrir: las notificaciones pueden haberse creado
+                  // después del login (p. ej. por una transición de flujo) y el
+                  // dropdown debe mostrar los mismos datos frescos que el inbox.
+                  if (!showNotifMenu) void loadNotifications();
+                  setShowNotifMenu(!showNotifMenu);
+                }}
                 title="Notificaciones Jurídicas"
                 className="apple-interactive relative p-2 rounded-xl text-slate-300 hover:text-white hover:bg-slate-800/80 transition-colors"
               >
@@ -1019,7 +1025,7 @@ export default function DashboardPage() {
                         <tr className="bg-slate-50 text-slate-600 font-semibold text-left">
                           <th className="py-3 px-4">Título / Archivo</th>
                           <th className="py-3 px-4">Clasificación</th>
-                          <th className="py-3 px-4 hidden lg:table-cell">Hash SHA-256</th>
+                          <th className="py-3 px-4 hidden lg:table-cell whitespace-nowrap" title="Hash SHA-256">Hash</th>
                           <th className="py-3 px-4 hidden md:table-cell">Páginas</th>
                           <th className="py-3 px-4">Fecha</th>
                           <th className="py-3 px-4 text-right sticky right-0 bg-slate-50">Acciones</th>
@@ -1044,7 +1050,7 @@ export default function DashboardPage() {
                             </td>
                             <td className="py-3 px-4 text-slate-700 font-medium hidden md:table-cell">{d.page_count} pág(s)</td>
                             <td className="py-3 px-4 text-slate-500 font-mono">{new Date(d.created_at).toLocaleDateString()}</td>
-                            <td className="py-3 px-4 text-right space-x-1.5 whitespace-nowrap sticky right-0 bg-white">
+                            <td className="py-3 px-4 text-right space-x-1.5 sticky right-0 bg-white">
                               <button
                                 onClick={() => handleOpenPreview(d.id)}
                                 className="px-2 py-1 text-slate-700 bg-slate-100 hover:bg-slate-200 rounded font-semibold text-[11px] inline-flex items-center space-x-1"
@@ -1163,10 +1169,12 @@ export default function DashboardPage() {
               <div className="bg-white rounded-xl border border-slate-200 p-6 shadow-sm mb-6">
                 <div className="flex flex-col md:flex-row md:items-center justify-between pb-4 border-b border-slate-200 mb-6 gap-4">
                   <div>
-                    <span className="inline-flex items-center space-x-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 mb-1">
-                      <Sparkles className="h-3.5 w-3.5" />
-                      <span>Inferencia Soberana 100% Local • Zero Data Exfiltration</span>
-                    </span>
+                    {aiModels.length > 0 && (
+                      <span className="inline-flex items-center space-x-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 mb-1">
+                        <Sparkles className="h-3.5 w-3.5" />
+                        <span>Inferencia Soberana 100% Local • Zero Data Exfiltration</span>
+                      </span>
+                    )}
                     <h2 className="text-xl font-bold text-slate-900">Agentes de IA Especializados (Ollama)</h2>
                     <p className="text-xs text-slate-500 mt-0.5">
                       Análisis contractual, detección de riesgos y auditoría epistémica ejecutada en tu GPU local.
